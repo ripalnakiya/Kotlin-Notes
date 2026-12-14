@@ -458,7 +458,8 @@ val user = parser.fromJson<User>("""{"name": "Ada", "age": 36}""")
 
 #### 4. Example 3: Android startActivity & System Services
 
-Android APIs frequently require Class<T> tokens for Intents and system services:
+Android APIs frequently require `Class<T>` tokens for Intents and system services:
+
 ```kotlin
 // Launching an Activity cleanly
 inline fun <reified T : Activity> Context.startActivity() {
