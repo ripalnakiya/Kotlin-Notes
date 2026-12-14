@@ -220,3 +220,82 @@ fun main() {
 
 It is forbidden for inline classes to participate in a class hierarchy. 
 This means that inline classes cannot extend other classes and are always final.
+
+## Why Use Kotlin Value Classes Instead of Better Variable Names?
+
+Good variable names help **humans** read code, 
+whereas a `value class` forces the **compiler** to stop bugs before the app even runs.
+
+Relying only on variable names breaks down in a few key scenarios:
+
+### 1. Swapping Arguments of the Same Type
+
+Suppose you have a function that transfers money between two IDs:
+
+```kotlin
+fun transfer(fromAccountId: Int, toAccountId: Int, amountInCents: Int)
+```
+
+Even with crystal-clear names, nothing stops a developer—or IDE autocomplete—from calling:
+
+```kotlin
+// Compiles cleanly, causes a silent bug in production:
+transfer(userId, accountId, dollarAmount)
+```
+
+With value classes (`AccountId`, `UserId`, `Cents`), that code won't compile at all.
+
+### 2. Reusing Names Across Functions and Return Types
+
+Variable names only exist inside their local scope—
+they disappear once a value is returned or passed into a collection:
+
+```kotlin
+// What does this function return? Seconds? Milliseconds? Minutes?
+fun getTimeout(): Int
+
+// What is inside this list? Usernames? Emails? Product SKUs?
+val items: List<String>
+```
+
+With value classes, the **type signature itself** documents the code everywhere it travels:
+
+```kotlin
+fun getTimeout(): Milliseconds
+val items: List<ProductSku>
+```
+
+### 3. Built-in Validation ("Parse, Don't Validate")
+
+A variable name like `val validEmail: String` is just a wish—anyone 
+can still assign `"not-an-email"` to it. 
+A value class can enforce its own rules upon creation:
+
+```kotlin
+@JvmInline
+value class Email(val value: String) {
+    init {
+        require(value.contains("@")) { "Invalid email" }
+    }
+}
+```
+
+Once a function accepts `Email` instead of `String`, 
+you don't need to re-validate the string inside every function that uses it.
+
+### 4. Scoped Helper Methods Without Polluting Primitives
+
+If you use plain `Int` or `String`, 
+any extension function you write shows up on *every* `Int` or `String` in your entire project. 
+With a value class, `Minutes(90).toHours()` only exists on `Minutes`—not on `UserId(90)`.
+
+### When You Don't Need One
+
+If a variable is purely local to a small function (e.g., `val retryCount = 3`), 
+a descriptive variable name is enough. 
+
+Value classes are most useful at **boundaries**: 
+function parameters, 
+return types, 
+data class properties, 
+and public APIs where values cross between different parts of your codebase.
