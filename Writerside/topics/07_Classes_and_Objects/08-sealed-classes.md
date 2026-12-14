@@ -420,3 +420,119 @@ sealed class Result {
 | `data object`      | `data object Loading : Result()`                  | Singleton + proper `toString()`, `equals()`, `hashCode()`           |
 | `sealed class`     | `sealed class Error : Result()`                   | Group another finite set of states                                  |
 | `sealed interface` | possible in a hierarchy                           | Further categorization                                              |
+
+## Sealed Class vs Sealed Interface
+
+### sealed class: Sharing State & Constructor Logic
+
+Use a `sealed class` when every subtype needs to inherit common properties with backing fields, default state, or `init` block logic. 
+A `sealed interface` cannot hold state or have constructors.
+
+```kotlin
+sealed class NetworkResult<out T>(
+    val timestamp: Long = System.currentTimeMillis() // Shared backing field & default value
+) {
+    data class Success<T>(val data: T) : NetworkResult<T>()
+
+    data class Error(
+        val code: Int,
+        val message: String
+    ) : NetworkResult<Nothing>() {
+        init {
+            require(code in 400..599) { "Invalid HTTP error code: $code" }
+        }
+    }
+
+    data object Loading : NetworkResult<Nothing>()
+}
+
+fun <T> handleResponse(result: NetworkResult<T>) {
+    // Every branch automatically inherits 'timestamp' without redeclaring it
+    println("Event at ${result.timestamp}")
+
+    when (result) {
+        is NetworkResult.Success -> println("Data: ${result.data}")
+        is NetworkResult.Error -> println("HTTP ${result.code}: ${result.message}")
+        NetworkResult.Loading -> println("Loading...")
+    }
+}
+```
+
+### sealed interface: Multiple Hierarchy Membership
+
+A class can extend only one `sealed class`, but it can implement multiple `sealed interfaces`. 
+This avoids duplicating common states (like network errors or loading states) across different screens.
+
+```kotlin
+// Screen 1 states
+sealed interface LoginUiState {
+    data object Idle : LoginUiState
+    data class Authenticated(val userId: String) : LoginUiState
+}
+
+// Screen 2 states
+sealed interface CheckoutUiState {
+    data class CartReady(val totalCents: Long) : CheckoutUiState
+    data object OrderPlaced : CheckoutUiState
+}
+
+// Shared error hierarchy that belongs to BOTH screens cleanly
+sealed interface CommonError : LoginUiState, CheckoutUiState {
+    data object Offline : CommonError
+    data class ServerError(val code: Int) : CommonError
+}
+
+// Both 'when' blocks are exhaustive without an 'else' branch!
+fun renderLogin(state: LoginUiState) = when (state) {
+    LoginUiState.Idle -> showLoginForm()
+    is LoginUiState.Authenticated -> navigateToHome(state.userId)
+    CommonError.Offline -> showOfflineBanner()
+    is CommonError.ServerError -> showRetryDialog(state.code)
+}
+
+fun renderCheckout(state: CheckoutUiState) = when (state) {
+    is CheckoutUiState.CartReady -> showPayButton(state.totalCents)
+    CheckoutUiState.OrderPlaced -> showReceipt()
+    CommonError.Offline -> showOfflineBanner()
+    is CommonError.ServerError -> showRetryDialog(state.code)
+}
+```
+
+### sealed interface: Supporting enum class and value class Subtypes
+
+Because `enum class` and `@JvmInline value class` cannot extend any class 
+(they implicitly extend `java.lang.Enum` or `Any`), 
+they cannot be part of a `sealed class` hierarchy—but they can implement a `sealed interface`.
+
+```kotlin
+sealed interface PaymentMethod
+
+// 1. An enum class implementing the sealed interface
+enum class CashOrWallet : PaymentMethod {
+    CASH,
+    APPLE_PAY,
+    GOOGLE_PAY
+}
+
+// 2. A zero-allocation value class implementing the sealed interface
+@JvmInline
+value class CardToken(val token: String) : PaymentMethod
+
+// 3. A standard data class implementing the sealed interface
+data class BankTransfer(val iban: String, val reference: String) : PaymentMethod
+
+fun processPayment(method: PaymentMethod) = when (method) {
+    CashOrWallet.CASH -> collectPhysicalCash()
+    CashOrWallet.APPLE_PAY, CashOrWallet.GOOGLE_PAY -> triggerDigitalWallet(method)
+    is CardToken -> chargeToken(method.token)
+    is BankTransfer -> initiateWire(method.iban, method.reference)
+}
+```
+
+### Quick Rule of Thumb
+
+**Start with `sealed interface`** by default—it gives you multiple-hierarchy composition 
+and works with `enum` and `value` classes.
+
+**Switch to `sealed class`** only when subtypes share stateful properties (with backing fields), 
+constructor parameters, or `init` validation logic.

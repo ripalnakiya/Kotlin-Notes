@@ -50,6 +50,7 @@
         <toc-element toc-title="Special Classes &amp; Interfaces">
             <toc-element topic="08-sealed-classes.md"/>
             <toc-element topic="09-enum-classes.md"/>
+            <toc-element topic="10-inline-classes.md"/>
             <toc-element topic="11-nested-classes.md"/>
             <toc-element topic="12-functional-interfaces.md" toc-title="Functional (SAM) interfaces"/>
         </toc-element>
@@ -74,5 +75,6 @@
 
     <toc-element topic="13-additional-notes.md"/>
     <toc-element topic="14-scope-functions.md"/>
+    <toc-element topic="15-reflection.md"/>
 
 </instance-profile>

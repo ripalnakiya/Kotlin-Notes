@@ -95,11 +95,77 @@ If you don't want all of the lambdas passed to an inline function to be inlined,
 parameters with the `noinline` modifier:
 
 ```kotlin
-inline fun foo(inlined: () -> Unit, noinline notInlined: () -> Unit) { ... }
+inline fun foo(
+    inlined: () -> Unit, 
+    noinline notInlined: () -> Unit
+) { 
+    
+}
 ```
 
-Inlinable lambdas can only be called inside inline functions or passed as inlinable arguments. `noinline` lambdas,
-however, can be manipulated in any way you like, including being stored in fields or passed around.
+> `noinline` tells the compiler to keep a specific lambda parameter as a normal `Function` object while still inlining the rest of the function.
+
+Inlinable lambdas can only be called inside inline functions or passed as inlinable arguments. 
+`noinline` lambdas, however, can be manipulated in any way you like, including being stored in fields or passed around.
+
+### 1. The Problem: Passing or Storing a Lambda Inside an inline Function
+
+```kotlin
+// Standard (non-inline) registry that stores callbacks in memory
+object TaskRegistry {
+    private val callbacks = mutableListOf<() -> Unit>()
+    fun register(callback: () -> Unit) {
+        callbacks.add(callback)
+    }
+}
+
+// ❌ COMPILER ERROR: Illegal usage of inline-parameter 'onComplete'
+inline fun runTransaction(
+    action: () -> Unit,
+    onComplete: () -> Unit
+) {
+    action()
+    TaskRegistry.register(onComplete) // Error: 'onComplete' has no object instance to pass!
+}
+```
+
+### 2. The Fix: noinline
+
+Marking `onComplete` as `noinline` keeps `action` inlined at the call site 
+while compiling `onComplete` as a regular `Function0` object that `TaskRegistry` can store:
+
+```kotlin
+// ✅ Compiles cleanly
+inline fun runTransaction(
+    action: () -> Unit,
+    noinline onComplete: () -> Unit
+) {
+    println("Starting transaction")
+    action() // Inlined directly here (zero allocation)
+    println("Transaction committed")
+
+    TaskRegistry.register(onComplete) // Legal: 'onComplete' is a real Function0 object
+}
+```
+
+### 3. Call-Site Behavior
+
+Because `action` is inlined and `onComplete` is not, their `return` rules differ at the call site:
+
+```kotlin
+fun processOrder(orderId: String?) {
+    runTransaction(
+        action = {
+            if (orderId == null) return // ✅ Non-local return allowed: exits processOrder()
+            saveToDatabase(orderId)
+        },
+        onComplete = {
+            // return // ❌ Compile error: bare 'return' not allowed in a noinline lambda
+            println("Cleanup finished")
+        }
+    )
+}
+```
 
 > If an inline function has no inlinable function parameters and no
 > [reified type parameters](#reified-type-parameters), the compiler will issue a warning, since inlining such functions
@@ -154,11 +220,11 @@ fun hasZeros(ints: List<Int>): Boolean {
 }
 ```
 
-Note that some inline functions may call the lambdas passed to them as parameters not directly from the function body,
-but from another execution context, such as a local object or a nested function. 
+Note that some inline functions may call **the lambdas passed to them as parameters** not directly from the function body,
+but **from another execution context**, such as a local object or a nested function. 
 
 In such cases, non-local control flow is also not allowed in the lambdas. 
-To indicate that the lambda parameter of the inline function cannot use non-local returns, 
+**To indicate that the lambda parameter of the inline function cannot use non-local returns**, 
 mark the lambda parameter with the `crossinline` modifier:
 
 ```kotlin
@@ -167,6 +233,75 @@ inline fun f(crossinline body: () -> Unit) {
         override fun run() = body()
     }
     // ...
+}
+```
+
+#### 1. The Problem: Illegal Non-Local Returns
+
+In an `inline` function, 
+a bare `return` inside the lambda exits the outer function where the lambda was written (a non-local return). 
+This works only when the lambda runs synchronously inside the `inline` function's own body.
+
+If the `inline` function puts that lambda inside a callback, listener, or background object that runs later, 
+the outer function has already finished executing—so returning from it is impossible.
+
+```kotlin
+// ❌ COMPILER ERROR: Can't inline 'onClick' here: it may contain non-local returns
+inline fun View.setDebouncedClick(onClick: () -> Unit) {
+    setOnClickListener { // Anonymous object / SAM wrapper (different execution context)
+        onClick() 
+    }
+}
+```
+
+If Kotlin allowed this, someone could write:
+
+```kotlin
+fun setupScreen() {
+    button.setDebouncedClick {
+        if (!isUserLoggedIn) return // Tries to return from setupScreen() 5 minutes later when clicked!
+        openDashboard()
+    }
+    println("Screen setup complete")
+}
+```
+
+When `setupScreen()` runs, it only registers the listener and immediately finishes. 
+Five minutes later, when the user taps the button, `setupScreen()` is no longer on the call stack
+—there is nothing left to `return` from.
+
+#### 2. The Fix: crossinline
+
+Adding `crossinline` tells the compiler: 
+"Still inline this lambda so we avoid allocating a `Function0` object at runtime, 
+but forbid bare `return` statements inside it."
+
+```kotlin
+// ✅ Compiles cleanly and avoids extra lambda wrapper allocation
+inline fun View.setDebouncedClick(
+    debounceMs: Long = 500L,
+    crossinline onClick: () -> Unit
+) {
+    var lastClickTime = 0L
+    setOnClickListener {
+        val now = System.currentTimeMillis()
+        if (now - lastClickTime >= debounceMs) {
+            lastClickTime = now
+            onClick() // Safe: guaranteed not to contain a non-local return
+        }
+    }
+}
+```
+
+Now, at the call site:
+
+```kotlin
+fun setupScreen() {
+    button.setDebouncedClick {
+        // return           // ❌ Compile error: 'return' is not allowed here
+        if (!isUserLoggedIn) return@setDebouncedClick // ✅ Labeled local return works fine
+        openDashboard()
+    }
 }
 ```
 
@@ -245,6 +380,105 @@ fun main(s: Array<String>) {
 Normal functions (not marked as inline) cannot have reified parameters.
 A type that does not have a run-time representation (for example, a non-reified type parameter or a fictitious type like
 `Nothing`) cannot be used as an argument for a reified type parameter.
+
+### My Notes
+
+On the JVM, generic type arguments are erased at runtime—meaning 
+a standard function `<T>` has no idea what class `T` actually is when the code runs.
+
+Combining `inline` with `reified` solves this because the compiler copies the function's bytecode directly 
+to each call site and replaces `T` with the concrete type used at that call site.
+
+#### 1. The Problem: Type Erasure in Standard Generics
+
+Without `reified`, you have to manually pass `Class<T>` (or `KClass<T>`) as a parameter:
+
+```kotlin
+// ❌ COMPILER ERROR: Cannot check for instance of erased type: T
+fun <T> List<Any>.filterByType(): List<T> {
+    return this.filterIsInstance<T>() 
+}
+
+// Clunky Java-style workaround without reified:
+fun <T : Any> List<Any>.filterByType(clazz: Class<T>): List<T> {
+    return this.filter { clazz.isInstance(it) }.map { clazz.cast(it) }
+}
+
+// Usage:
+val mixed = listOf("Kotlin", 42, "Android", 3.14, true)
+val strings: List<String> = mixed.filterByType(String::class.java) // ["Kotlin", "Android"]
+```
+
+#### 2. Example 1: Clean Type Filtering (is and as)
+
+With inline and reified, `T` behaves like a normal, concrete class inside the function body:
+
+```kotlin
+// ✅ Compiles cleanly
+inline fun <reified T> List<Any>.filterByType(): List<T> {
+    val result = mutableListOf<T>()
+    for (item in this) {
+        if (item is T) { // Legal because T is reified
+            result.add(item)
+        }
+    }
+    return result
+}
+
+// Usage:
+val mixed = listOf("Kotlin", 42, "Android", 3.14, true)
+val strings: List<String> = mixed.filterByType<String>() // ["Kotlin", "Android"]
+```
+
+#### 3. Example 2: JSON Parsing & API Clients (Eliminating ::class.java)
+
+Libraries like Gson, Moshi, and Retrofit normally require `MyModel::class.java`. 
+A reified extension hides that boilerplate:
+
+```kotlin
+// Standard Java-interop library method
+class JsonParser {
+    fun <T> fromJson(json: String, clazz: Class<T>): T {
+        // Deserialization logic...
+        TODO()
+    }
+}
+
+// Clean Kotlin wrapper using reified
+inline fun <reified T> JsonParser.fromJson(json: String): T {
+    return fromJson(json, T::class.java) // T::class.java is accessible!
+}
+
+// Usage:
+data class User(val name: String, val age: Int)
+
+val parser = JsonParser()
+val user = parser.fromJson<User>("""{"name": "Ada", "age": 36}""")
+```
+
+#### 4. Example 3: Android startActivity & System Services
+
+Android APIs frequently require Class<T> tokens for Intents and system services:
+```kotlin
+// Launching an Activity cleanly
+inline fun <reified T : Activity> Context.startActivity() {
+    val intent = Intent(this, T::class.java)
+    startActivity(intent)
+}
+
+// Usage:
+context.startActivity<SettingsActivity>()
+```
+
+> Reified (literally "made concrete" or "made real") is a Kotlin modifier 
+> for **generic type parameters** on **inline functions** that preserves the actual type argument at runtime, 
+> bypassing standard JVM type erasure.
+> 
+> Because the compiler copies an inline function's bytecode directly to each call site 
+> where the concrete type is known, marking a type parameter reified 
+> allows the compiler to substitute the real class directly 
+> into the generated code—enabling runtime operations like `is T`, `as T`, and `T::class` 
+> without passing a `Class<T>` parameter.
 
 ## Inline properties
 
